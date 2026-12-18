@@ -3,7 +3,7 @@
   <p><strong>Wi-Fi and Home Assistant buttons for a garage door opener, built on a TinyPICO.</strong></p>
   <p>
     Presses the door, light, and lock buttons on your wall panel from Home Assistant over your own MQTT broker.<br />
-    Updates over your local network. No cloud account.
+    Updates over your local network, with optional GitHub release checks. No cloud account.
   </p>
   <p>
     <a href="https://github.com/mattv8/garage-door-opener/actions/workflows/ci.yml"><img src="https://github.com/mattv8/garage-door-opener/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI" /></a>
@@ -131,7 +131,11 @@ Adding or changing MQTT or NTP settings does not change the update certificate o
 
 ## Updates
 
-Download `firmware.bin` and `firmware.bin.manifest.json` from the release, and check them against `SHA256SUMS`. Then, with the device on your network, run from the folder that contains `tools/`:
+There are two ways to update the controller. Both use the same signed manifest and image checks, described below.
+
+### Local upload
+
+This method always works, with or without internet access. Download `firmware.bin` and `firmware.bin.manifest.json` from the [release](https://github.com/mattv8/garage-door-opener/releases), and check them against `SHA256SUMS`. Then, with the device on your network, run from the folder that contains `tools/`:
 
 ```sh
 python tools/upload_ota.py firmware.bin --host garage-controller.local
@@ -143,6 +147,20 @@ The device accepts only images whose signed manifest matches the project's relea
 
 An accepted upload still needs to pass startup checks. If the new image resets before confirmation or fails its checks for two minutes, the bootloader restores the previous image. Check `--status` for the installed version and `ota_pending`.
 
+### Home Assistant update (1.1.0 and later)
+
+Firmware 1.1.0 adds a Home Assistant update entity to the controller's device. It shows the installed version and the latest release, with a link to its release notes.
+
+- The controller checks GitHub for a new release after Wi-Fi connects and the clock is set, then about every six hours. A failed check is retried later.
+- The controller never installs on its own. Press **Install** on the update entity to start an install.
+- An install downloads the release for the version shown, from GitHub over HTTPS. It verifies that download against the signed manifest, installs it, and restarts. The install is refused while a button press or pulse is in progress, or while another update is running. Requests are not queued, so press **Install** again if it is refused.
+
+The GitHub check needs internet access. Without it, the controller keeps working, and you can update it with the local upload.
+
+### Bootstrapping from 1.0.0
+
+Firmware 1.0.0 has no GitHub check and no Home Assistant update entity. Upgrade a 1.0.0 controller once with the local upload above, using the `firmware.bin` and manifest from the 1.1.0 release. Then the Home Assistant update entity is available. Updates still must have a higher version than the installed one.
+
 ## Home Assistant
 
 Connect Home Assistant's MQTT integration to the same broker. The controller publishes discovery messages, so the buttons and diagnostics appear without manual configuration.
@@ -150,6 +168,7 @@ Connect Home Assistant's MQTT integration to the same broker. The controller pub
 - Buttons: door, light, and lock, each sending a press.
 - Diagnostics: signal strength, uptime, firmware version, IP address, and reset reason.
 - Availability: the controller reports online or offline.
+- Update (1.1.0 and later): the installed and latest version. Installing happens only when you press **Install**. See [Updates](#home-assistant-update-110-and-later).
 
 Use one controller per MQTT broker. Topic names and the client ID are fixed, so a second controller would conflict with the first.
 
@@ -168,6 +187,7 @@ Still pending:
 
 - Physical relay operation on the opener's wall-panel pads.
 - Home Assistant discovery and button control.
+- The Home Assistant update entity and installs from GitHub releases (1.1.0).
 
 ## Troubleshooting
 
@@ -177,9 +197,10 @@ Still pending:
 | `shasum -c` fails | Download the file again from the same release. Do not flash it. |
 | Provisioning says Wi-Fi did not connect | Confirm the SSID and password, and that the network is 2.4 GHz. Run `--status` for the device's state. |
 | `garage-controller.local` does not resolve | Find the controller's IPv4 address with `--status`, then run `python tools/upload_ota.py firmware.bin --address <ipv4>`. The connection still verifies the certificate against `garage-controller.local`, so the uploader does not skip the name check. |
+| Update entity install refused | A button press or pulse is in progress, or another update is running. Wait, then press **Install** again. |
 | Update rejected with 401 | The token file does not match the device. Re-check `~/.config/garage-door-opener/token`. |
 | Update rejected with 400 `Invalid manifest` | Use the manifest from the same release as the image. Unsigned images are refused by design. |
-| Update rejected with 409 | `Update busy`: wait and retry. `Relay unavailable`: the controller is not ready. `Running image pending verification`: wait for the new firmware to finish its startup checks. |
+| Update rejected with 409 | Wait for the active pulse, maintenance operation or startup verification to finish, then retry. |
 | Button press refused | A pulse or cooldown is in progress, or the six-per-minute limit was reached. Wait a few seconds. |
 | No Home Assistant buttons | Check the broker address, the CA file, and the MQTT user. See [CONTRIBUTING.md](CONTRIBUTING.md) for the topics. |
 
@@ -189,6 +210,7 @@ Still pending:
 - No web interface. Configuration uses the USB tool.
 - Pulse lengths are fixed in firmware.
 - One controller per MQTT broker.
+- Updates from GitHub need internet access and are never automatic. Local uploads work without internet access.
 - **Certificate expiry may not be enforced on the controller.** The controller's MQTT TLS connection checks the broker certificate against your CA and the broker hostname. The pinned ESP32 Arduino build may not reject an expired broker certificate. Renew broker certificates on schedule regardless. The uploader checks the controller's certificate, including its expiry.
 - Retained command messages can only be kept out by the broker. See [Home Assistant](#home-assistant).
 - The opener's own safety features and wall control still apply. This controller does not sense the door.

@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <cstring>
+#include "ota/version.h"
 
 namespace relay_command {
 inline const char* parse(const char* topic, size_t topicLength, const char* data,
@@ -22,5 +23,24 @@ inline const char* parse(const char* topic, size_t topicLength, const char* data
     }
   }
   return nullptr;
+}
+}
+
+namespace update_command {
+inline bool parse(const char* topic, size_t topicLength, const char* data,
+                  size_t dataLength, size_t totalLength, size_t offset,
+                  bool retained, int qos, char (&version)[32]) {
+  constexpr char expectedTopic[] = "garage/controller/command/update";
+  constexpr size_t prefixLength = 8;
+  if (!topic || !data || retained || qos != 0 || offset != 0 ||
+      dataLength <= prefixLength || dataLength - prefixLength >= sizeof(version) ||
+      totalLength != dataLength || topicLength != sizeof(expectedTopic) - 1 ||
+      std::memcmp(topic, expectedTopic, topicLength) != 0 ||
+      std::memcmp(data, "INSTALL:", prefixLength) != 0 ||
+      std::memchr(data + prefixLength, '\0', dataLength - prefixLength)) return false;
+  std::memcpy(version, data + prefixLength, dataLength - prefixLength);
+  version[dataLength - prefixLength] = '\0';
+  uint32_t parts[3];
+  return ota_detail::parseVersion(version, parts);
 }
 }

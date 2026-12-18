@@ -19,7 +19,8 @@ pip install -r requirements.txt
 | `src/control/` | Relay pulse timing, inhibition, cooldown, rate limit |
 | `src/config/` | Device configuration and the USB provisioning protocol |
 | `src/network/` | Wi-Fi, mDNS, NTP, MQTT, Home Assistant discovery |
-| `src/ota/` | HTTPS update endpoint, manifest verification, flash writes |
+| `src/ota/` | HTTPS update endpoint, GitHub release check and install, manifest verification, flash writes |
+| `.github/workflows/` | `ci.yml` (pull requests and `main`), `release.yml` (version tags) |
 | `src/boot_health.h`, `src/main.cpp` | Boot sequence, health gating, rollback confirmation |
 | `include/` | `firmware_version.h`, release public key (`ota_public_key.h`) |
 | `test/test_*/` | Standalone native tests, one `main` per directory |
@@ -68,7 +69,7 @@ python tools/sign_firmware.py .pio/build/tinypico/firmware.bin
 - The key defaults to `~/.config/garage-door-opener/signing.pem`. It must be an unencrypted P-256 private key. Only sign with the key whose public half is compiled into `include/ota_public_key.h`.
 - The output is `<image>.manifest.json` (for example `firmware.bin.manifest.json`), with target, version, size, SHA-256, and a base64 DER ECDSA-SHA256 signature.
 
-Release files are the merged image, `firmware.bin`, `firmware.bin.manifest.json`, and `SHA256SUMS` (`shasum -a 256 *.bin *.json`). Do not publish local build output, keys, certificates, or tokens.
+Published release files are built and signed by CI; see [Releasing firmware](#releasing-firmware). Do not publish local build output, keys, certificates, or tokens.
 
 ## USB provisioning protocol
 
@@ -109,6 +110,14 @@ The controller:
 
 Relay outputs stay inhibited during the update and are released if it fails.
 
+### GitHub release updates
+
+After Wi-Fi connects and the clock is set, the controller checks `https://github.com/mattv8/garage-door-opener/releases/latest/download/firmware.bin.manifest.json` about every six hours, with backoff after failures. It follows redirects only to `github.com` and `release-assets.githubusercontent.com`. It validates the manifest's target, version, size, digest, and signature before it advertises the version. The check never installs.
+
+Discovery pairs a version-specific state topic with the command `INSTALL:<version>`. The controller rejects a stale version, a bare `INSTALL`, and requests during a pulse, maintenance or another update. It downloads `https://github.com/mattv8/garage-door-opener/releases/download/v<version>/firmware.bin` through the same streaming verifier as the local endpoint. USB serial reports failed downloads and verification errors.
+
+The HTTP endpoint and the GitHub install share one streaming path (`src/ota/image.h`), which keeps the same checks, lock, timeout, and rollback behaviour.
+
 ## MQTT broker rules
 
 Set these before connecting the controller.
@@ -123,16 +132,19 @@ Topics:
 
 | Direction | Topic | Payload and retain |
 | --- | --- | --- |
-| Controller subscribes | `garage/controller/command/+` | `PRESS` only, QoS 0, never retained |
+| Controller subscribes | `garage/controller/command/+` | `PRESS` or `INSTALL:<version>` by topic, QoS 0, never retained |
 | Controller subscribes | `homeassistant/status` | Home Assistant online signal, republishes discovery |
 | Controller publishes | `garage/controller/event/press` | Accepted press, not retained |
 | Controller publishes | `garage/controller/availability` | `online` or `offline`, retained |
 | Controller publishes | `garage/controller/diagnostics/{rssi,uptime,firmware,ip,reset_reason}` | Retained |
 | Controller publishes | `homeassistant/button/garage_controller_{door,light,lock}/config` | Retained discovery |
 | Controller publishes | `homeassistant/sensor/garage_controller_{rssi,uptime,firmware,ip,reset_reason}/config` | Retained discovery |
+| Controller publishes | `homeassistant/update/garage_controller_firmware/config` | Retained discovery |
+| Controller publishes | `garage/controller/update/<version>/state` | Retained JSON: `installed_version`, `latest_version`, `release_url`, `in_progress` |
 | Home Assistant publishes | `garage/controller/command/{door,light,lock}` | `PRESS` |
+| Home Assistant publishes | `garage/controller/command/update` | `INSTALL:<version>` |
 
-Command handling: the controller accepts only `PRESS` on the three command topics. It rejects retained, partial, or unrelated messages. Presses go through the relay controller's inhibit, cooldown, and six-per-minute rules. Accepted presses are published as events.
+The controller rejects retained replays, partial messages and unrelated commands. Only `PRESS` on a button topic can trigger a relay pulse. Presses go through the relay controller's inhibit, cooldown, and six-per-minute rules. Accepted presses are published as events.
 
 **Retained command messages.** MQTT 3.1.1 brokers deliver a newly published retained message to existing subscribers with the retain flag cleared. The controller cannot distinguish that from an ordinary live command. Replayed retained messages delivered on subscribe are rejected by the controller. Therefore:
 
@@ -142,9 +154,9 @@ Command handling: the controller accepts only `PRESS` on the three command topic
 **Access rules.** Give the controller its own broker user, with:
 
 - subscribe: `garage/controller/command/+`, `homeassistant/status`;
-- publish: `garage/controller/availability`, `garage/controller/event/press`, `garage/controller/diagnostics/+` and the eight discovery topics `homeassistant/{button|sensor}/garage_controller_<name>/config` (expand the names from the table above; do not grant write access to commands).
+- publish: `garage/controller/availability`, `garage/controller/event/press`, `garage/controller/update/+/state`, `garage/controller/diagnostics/+` and the nine discovery topics `homeassistant/{button|sensor|update}/garage_controller_<name>/config` (expand the names from the table above; do not grant write access to commands).
 
-Allow only Home Assistant to publish commands, and allow its normal birth message on `homeassistant/status`. It needs read access to discovery, availability and diagnostics. Apply the retained-command ban even to authorized publishers.
+Allow only Home Assistant to publish commands, and allow its normal birth message on `homeassistant/status`. It needs read access to discovery, availability, diagnostics and `garage/controller/update/+/state`. Apply the retained-command ban even to authorized publishers.
 
 ## Firmware behaviour notes
 
@@ -152,6 +164,20 @@ Allow only Home Assistant to publish commands, and allow its normal birth messag
 - MQTT starts only after the clock is set. Offline installs need a local `--ntp` server.
 - The command and availability gates open 3 seconds after both subscriptions receive successful QoS 0 SUBACKs. Refused or unexpected SUBACK payloads do not count.
 - Boot confirmation: a pending image stays inhibited until validated; a 120-second deadline triggers rollback. Test rollback by resetting a candidate before confirmation and checking the previous version over USB.
+
+## Releasing firmware
+
+`.github/workflows/release.yml` builds, signs, and publishes release tags. Do not sign or upload a release from a workstation.
+
+1. Set `FIRMWARE_VERSION` in `include/firmware_version.h` to the new `X.Y.Z` through a pull request to `main`. Merge it after CI passes.
+2. Wait for the `main` push run to pass, then create and push an annotated tag `vX.Y.Z` on that exact commit. The tag must match the header. Version tags cannot be moved or deleted.
+3. The workflow selects the artifact from the successful `main` CI run and `gate` attempt for that commit. It verifies the archive digest and checks that the merged USB image contains the exact OTA bytes. If the artifact has expired, rerun all jobs of that main build, then rerun the release workflow.
+4. The publish job uses the protected `firmware-release` environment. It accepts only `v*` tags, which only `@mattv8` can create. Only the signing step receives the `OTA_SIGNING_KEY` PEM secret. It verifies that the key matches `include/ota_public_key.h` before signing.
+5. The GitHub release has exactly four assets: `garage-controller-<version>-usb.bin`, `firmware.bin`, `firmware.bin.manifest.json`, and `SHA256SUMS`. GitHub generates the release notes.
+
+Only the maintainer manages the `firmware-release` environment. In addition to `OTA_SIGNING_KEY`, configure `RELEASE_SETTINGS_READ_TOKEN` as a fine-grained GitHub token for this repository alone with **Administration: read**. The standard Actions token cannot read this setting. Publication stops if the token expires, the settings lookup fails or immutable releases are disabled. Pull requests never receive either secret. Publish a new version to correct a release.
+
+The CI locks target CPython 3.12 on Linux x86-64. When changing build dependencies, refresh the wheel versions and SHA-256 hashes in `requirements-ci.txt` and `tools/esptool-ci.txt` using the wheel platforms in `tools/prepare_ci.sh`. `tools/platformio-ci.lock` records the registry ID, SHA-256 and registry URL of each PlatformIO package. Review these pins with any SDK change.
 
 ## Guidelines
 

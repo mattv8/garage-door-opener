@@ -6,6 +6,7 @@
 #include "config/device_config.h"
 #include "control/relay_controller.h"
 #include "network/network.h"
+#include "ota/releases.h"
 #include "ota/updater.h"
 
 namespace {
@@ -75,6 +76,7 @@ void setup() {
 
   net::begin(config);
   updater::begin(config);
+  if (wifiConfigured() && mqttConfigured()) releases::begin();
   enableLoopWDT();
 }
 

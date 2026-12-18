@@ -13,6 +13,7 @@
 #include "network/admission.h"
 #include "network/command.h"
 #include "network/reconnect_guard.h"
+#include "ota/releases.h"
 
 namespace {
 constexpr char kAvailability[] = "garage/controller/availability";
@@ -97,6 +98,31 @@ void discovery() {
   }
 }
 
+bool updateDiscovery(const char* version) {
+  char payload[512];
+  snprintf(payload, sizeof(payload),
+           "{\"name\":\"Garage firmware update\",\"unique_id\":\"garage_controller_update\","
+           "\"device_class\":\"firmware\",\"state_topic\":\"garage/controller/update/%s/state\","
+           "\"command_topic\":\"garage/controller/command/update\",\"payload_install\":\"INSTALL:%s\","
+           "\"availability_topic\":\"garage/controller/availability\","
+           "\"device\":{\"identifiers\":[\"garage_controller\"],\"name\":\"Garage controller\"}}",
+           version, version);
+  return esp_mqtt_client_publish(client, "homeassistant/update/garage_controller_firmware/config",
+                                 payload, 0, 1, 1) >= 0;
+}
+
+bool updateState(const releases::Status& status) {
+  char topic[96];
+  char payload[320];
+  snprintf(topic, sizeof(topic), "garage/controller/update/%s/state", status.latest);
+  snprintf(payload, sizeof(payload),
+           "{\"installed_version\":\"%s\",\"latest_version\":\"%s\","
+           "\"release_url\":\"https://github.com/mattv8/garage-door-opener/releases/tag/v%s\","
+           "\"in_progress\":%s}",
+           FIRMWARE_VERSION, status.latest, status.latest, status.installing ? "true" : "false");
+  return esp_mqtt_client_publish(client, topic, payload, 0, 1, 1) >= 0;
+}
+
 void diagnostics(uint32_t now) {
   char value[32];
   snprintf(value, sizeof(value), "%d", WiFi.RSSI());
@@ -151,6 +177,20 @@ void mqttEvent(void*, esp_event_base_t, int32_t eventId, void* eventData) {
     }
     portEXIT_CRITICAL(&stateLock);
   } else if (eventId == MQTT_EVENT_DATA) {
+    char version[32]{};
+    const bool install = update_command::parse(event->topic, event->topic_len, event->data,
+                                               event->data_len, event->total_data_len,
+                                               event->current_data_offset, event->retain, event->qos,
+                                               version);
+    if (install) {
+      admission::press(admissionMutex, [] {
+        portENTER_CRITICAL(&stateLock);
+        const bool guardReady = connected && subscribed && reconnectGuard.ready(millis());
+        portEXIT_CRITICAL(&stateLock);
+        return guardReady && WiFi.status() == WL_CONNECTED && relay::ready();
+      }, [&version] { return releases::requestInstall(version); });
+      return;
+    }
     const char* name = relay_command::parse(event->topic, event->topic_len, event->data,
                                             event->data_len, event->total_data_len,
                                             event->current_data_offset, event->retain);
@@ -200,10 +240,15 @@ void startMqtt() {
 
 void mqttTask(void*) {
   bool attempted = false;
+  releases::Status lastUpdate = {};
+  bool updatePublished = false;
+  bool updateDiscoveryPublished = false;
   for (;;) {
     const uint32_t now = millis();
     if (WiFi.status() != WL_CONNECTED || !mqttConfigured() || time(nullptr) < kValidTime) {
       availabilityOnline = false;
+      updatePublished = false;
+      updateDiscoveryPublished = false;
       vTaskDelay(pdMS_TO_TICKS(100));
       continue;
     }
@@ -229,6 +274,8 @@ void mqttTask(void*) {
     }
     if (!client || !net::mqttOnline()) {
       availabilityOnline = false;
+      updatePublished = false;
+      updateDiscoveryPublished = false;
       vTaskDelay(pdMS_TO_TICKS(100));
       continue;
     }
@@ -238,6 +285,15 @@ void mqttTask(void*) {
     const bool guardReady = connected && subscribed && reconnectGuard.ready(millis());
     portEXIT_CRITICAL(&stateLock);
     if (sendDiscovery) discovery();
+    const releases::Status update = releases::status();
+    const bool versionChanged = strcmp(update.latest, lastUpdate.latest) != 0;
+    if (sendDiscovery || versionChanged) updateDiscoveryPublished = false;
+    if (sendDiscovery || versionChanged || update.installing != lastUpdate.installing)
+      updatePublished = false;
+    lastUpdate = update;
+    if (!updatePublished) updatePublished = updateState(update);
+    if (updatePublished && !updateDiscoveryPublished)
+      updateDiscoveryPublished = updateDiscovery(update.latest);
     const bool shouldBeOnline = guardReady && net::mqttOnline() && relay::ready();
     if (shouldBeOnline != availabilityOnline || sendDiscovery) {
       publish(kAvailability, shouldBeOnline ? "online" : "offline");
