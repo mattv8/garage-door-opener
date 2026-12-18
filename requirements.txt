@@ -1,0 +1,4 @@
+# Host tooling for provisioning, firmware signing, and OTA upload.
+platformio==6.1.18
+pyserial==3.5
+cryptography>=43

@@ -1,0 +1,35 @@
+# PlatformIO and build products
+.pio/
+.pioenvs/
+.piolibdeps/
+build/
+*.bin
+*.elf
+*.map
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Secrets and key material
+*.pem
+*.key
+*.crt
+*.p12
+*.pfx
+*.token
+.env
+.env.*
+token
+secrets.*
+signing.*
+
+# Editor and OS outputs
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+.DS_Store
