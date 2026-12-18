@@ -140,7 +140,7 @@ env_vars:
 
 #### Verify broker permissions after restart
 
-With the board offline and unwired, use an MQTT 5 client over TLS. Publish `INERT_POLICY_CHECK` at QoS 1 to `garage/controller/command/` plus each suffix: `door`, `light`, `lock`, `update`. Check PUBACK for all four cases:
+With the board offline and unwired, use an MQTT 5 client over TLS. Publish `INERT_POLICY_CHECK` at QoS 1 to `garage/controller/command/` plus each suffix: `door`, `light`, `lock`, `update`. For each topic, check PUBACK with both accounts and Retain off and on:
 
 | Account | Retain off | Retain on |
 | --- | --- | --- |
@@ -164,7 +164,7 @@ python tools/provision.py --port "$PORT" --mqtt "$BROKER" --ca "$CA"
 python tools/provision.py --port "$PORT" --status
 ```
 
-Re-enter Wi-Fi credentials, then the `garage_board` login. `MQTT_PORT` defaults to `8883`. MQTT requires clock sync; on an isolated LAN add `--ntp <local-server>`.
+Re-enter Wi-Fi credentials, then the `garage_board` login. Omit `--init-ota` to preserve update credentials. `MQTT_PORT` defaults to `8883`. MQTT requires clock sync; on an isolated LAN add `--ntp <local-server>`.
 
 Provisioning confirms Wi-Fi only. After startup, `--status` should show `connected`, `mqtt`, `ota_healthy` and `relay_ready` all `true`. Look for nine entities under **MQTT → Garage controller**.
 
@@ -207,7 +207,7 @@ Create **Garage** under **Settings → Dashboards**. Substitute your discovered 
 
 ### Test before wiring
 
-Listen to `garage/controller/event/press`. Cancel a door press (no event), then press each button 5 s apart. Expect `door`, `light`, `lock`. These confirm firmware acceptance only. Verify the isolated outputs separately.
+Listen to `garage/controller/event/press`. Cancel a door press (no event), then press each button 5 s apart. Expect `door`, `light`, `lock`. These confirm firmware acceptance only. Verify each output with the opener disconnected.
 
 **Disconnect USB, mains, backup battery and external 5 V** before [wiring](#wiring). Leave USB disconnected on buck power. After reconnecting, test manual and dashboard buttons with the door in sight.
 
@@ -227,7 +227,7 @@ python tools/upload_ota.py firmware.bin --host garage-controller.local
 
 ### Home Assistant update (1.1.0 and later)
 
-The board checks GitHub about every six hours. Press **Install** on the update entity to download the listed version over HTTPS. Busy requests aren't queued.
+With internet access, the board checks GitHub about every six hours. Downloads start only when you press **Install**. Busy requests aren't queued.
 
 ### Rollback
 
