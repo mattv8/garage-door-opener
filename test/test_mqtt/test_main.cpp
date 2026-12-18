@@ -1,6 +1,7 @@
 #include "network/command.h"
 #include "network/reconnect_guard.h"
 #include "network/admission.h"
+#include "ota/releases.h"
 #include <atomic>
 #include <cassert>
 #include <cstring>
@@ -71,4 +72,25 @@ int main() {
   assert(std::strcmp(parse(light, std::strlen(light), "PRESS", 5, 5, 0, false), "light") == 0);
   assert(std::strcmp(parse(lock, std::strlen(lock), "PRESS", 5, 5, 0, false), "lock") == 0);
   assert(parse(nullptr, 0, "PRESS", 5, 5, 0, false) == nullptr);
+  const char* update = "garage/controller/command/update";
+  char version[32]{};
+  const char* payload = "INSTALL:1.2.3";
+  assert(update_command::parse(update, std::strlen(update), payload, 13, 13, 0, false, 0, version));
+  assert(std::strcmp(version, "1.2.3") == 0);
+  assert(releases::matchesCandidate(version, "1.2.3"));
+  assert(!releases::matchesCandidate(version, "1.2.4"));
+  assert(!releases::matchesCandidate(nullptr, "1.2.3"));
+  assert(!update_command::parse(update, std::strlen(update), payload, 13, 13, 0, true, 0, version));
+  assert(!update_command::parse(update, std::strlen(update), payload, 13, 14, 0, false, 0, version));
+  assert(!update_command::parse(update, std::strlen(update), payload, 13, 13, 1, false, 0, version));
+  assert(!update_command::parse(update, std::strlen(update), payload, 13, 13, 0, false, 1, version));
+  assert(!update_command::parse(update, std::strlen(update), "INSTALL", 7, 7, 0, false, 0, version));
+  assert(!update_command::parse(update, std::strlen(update), "INSTALL:1.2.x", 13, 13, 0, false, 0, version));
+  assert(!update_command::parse(update, std::strlen(update), "INSTALL:1.2.3/x", 15, 15, 0, false, 0, version));
+  const char embedded[] = "INSTALL:1.2.3\0x";
+  assert(!update_command::parse(update, std::strlen(update), embedded, sizeof(embedded) - 1,
+                                sizeof(embedded) - 1, 0, false, 0, version));
+  assert(!update_command::parse(update, std::strlen(update), "INSTALL:01.2.3", 14, 14, 0, false, 0, version));
+  assert(!update_command::parse(topic, std::strlen(topic), payload, 13, 13, 0, false, 0, version));
+  assert(!update_command::parse(nullptr, 0, nullptr, 0, 0, 0, false, 0, version));
 }
