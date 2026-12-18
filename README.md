@@ -1,10 +1,7 @@
 <div align="center" id="readme-header">
   <h1>Garage Door Opener Controller</h1>
-  <p><strong>Wi-Fi and Home Assistant buttons for a garage door opener, built on a TinyPICO.</strong></p>
-  <p>
-    Presses the door, light, and lock buttons on your wall panel from Home Assistant over your own MQTT broker.<br />
-    Updates over your local network, with optional GitHub release checks. No cloud account.
-  </p>
+  <p>Control the door, light and remote lockout from Home Assistant.<br />
+    A TinyPICO pulses three isolated switches over local MQTT. No cloud account required.</p>
   <p>
     <a href="https://github.com/mattv8/garage-door-opener/actions/workflows/ci.yml"><img src="https://github.com/mattv8/garage-door-opener/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI" /></a>
     <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="License: MIT" /></a>
@@ -14,41 +11,26 @@
     <a href="#bill-of-materials">Parts</a> ·
     <a href="docs/schematic.svg">Schematic</a> ·
     <a href="#install">Install</a> ·
-    <a href="#updates">Updates</a> ·
     <a href="#home-assistant">Home Assistant</a> ·
+    <a href="#garage-dashboard">Dashboard</a> ·
+    <a href="#updates">Updates</a> ·
     <a href="#troubleshooting">Troubleshooting</a> ·
     <a href="CONTRIBUTING.md">Contributing</a>
   </p>
 </div>
 
-> **Supervised use only.** Use this controller only where you can see the door and the opener while it moves. It presses wall-panel switch pads. It does not sense the door, obstacles, or whether anyone is nearby.
-
-## What it does
-
-- **Three momentary presses.** Door, light, and lock. Each press is a short relay pulse across the wall-panel switch pads for that button.
-- **Home Assistant buttons.** Discovered automatically over MQTT, with diagnostic sensors for Wi-Fi signal, uptime, firmware version, IP address, and reset reason.
-- **Local network.** Wi-Fi works without internet access. MQTT uses TLS with a CA you supply.
+> **Line of sight only.** The controller presses wall buttons. It can't detect door position, people or obstacles.
 
 ## Safety
 
-- **Power:** use a continuous, rated 20 V DC accessory output. A voltage reading on the wall-control pair does not establish that it can supply power. Do not use that pair. Set the buck output to 5.0 V before connecting the TinyPICO.
-- **Disconnect before working on the board:** turn off the opener's mains, disconnect the backup battery, and unplug any external 5 V supply. Power the TinyPICO only from your computer's USB cable while you flash or provision it.
-- **Lockout is not a physical lock.** On a 78LM-style panel it disables handheld remotes. The wall button and this controller can still move the door.
-- **Line of sight.** Operate the door, light, and lock buttons only while someone can see the door and the opener.
-- **Limits:** a press is refused while a pulse or cooldown is in progress, and no presses are queued. The controller accepts at most six presses per minute across all buttons. Pulse lengths are fixed: door 250 ms, light 250 ms, lock 2200 ms, followed by a 2-second cooldown.
-- Check the outputs with the opener disconnected before connecting the wall panel. Preserve the manual buttons and the opener's safety equipment.
+- Use a rated, continuous **20 V DC accessory output**, never the wall-control pair. Set the buck to **5.0 V** before connecting the TinyPICO.
+- Disconnect mains, backup battery, external 5 V and USB before wiring. Preserve manual controls and all opener safety devices.
+- **Remote lockout doesn't lock the door.** On a 78LM-style panel it disables handheld remotes. The wall button and controller still work.
 
 ## Bill of materials
 
-| Qty | Part | Purpose |
-| --- | --- | --- |
-| 1 | TinyPICO (ESP32-PICO-D4) | Controller |
-| 1 | LM2596 5 V buck module | Steps the 20 V accessory supply down to 5 V |
-| 3 | AQY212EH PhotoMOS relay | Switches the wall-panel pads, one per button |
-| 3 | 220 Ω resistor | Series resistor, GPIO to relay pin 1 |
-| 3 | 10 kΩ resistor | Pull-down, GPIO to GND |
-| 1 | Constant 20 V accessory DC supply | Existing opener accessory output, not the wall-control pair |
-| — | Wire, connectors, enclosure | As needed for your installation |
+- 1× TinyPICO (ESP32-PICO-D4) and 1× LM2596 buck converter
+- 3× each: Panasonic AQY212EH PhotoMOS, 220 Ω series resistor, 10 kΩ pull-down
 
 ## Wiring
 
@@ -60,7 +42,7 @@
 | Light button | 27 | 250 ms pulse |
 | Lock button | 32 | 2200 ms pulse |
 
-GPIO 26 is not used. Leave it unconnected.
+Leave GPIO 26 disconnected. Pulses are fixed, with a 2 s cooldown and a shared limit of six presses per minute. Busy presses are dropped.
 
 [Original TinyPICO headers](https://github.com/tinypico/tinypico-hardware/tree/master/TinyPICO%20Release%20P3/Eagle), viewed from the component side with USB on the left:
 
@@ -69,151 +51,214 @@ BAT GND 5V 3V3 4 14 15 27 26 25
 23 19 18 5 22 21 32 33 RST GND
 ```
 
-Connect buck OUT+ to `5V` and OUT− to `GND`. The LM2596 shares input and output ground. For each AQY212EH, the dot marks pin 1. Viewed from above with the dot at top left, the rows are `1 4` and `2 3`. Pin 2 goes to controller GND. Wire pins 3 and 4 across the two distinct contacts of the corresponding wall-panel button. Keep each pair separate and do not add a ground wire to the contacts.
+- **LM2596:** OUT+ → `5V`, OUT− → `GND`. Input and output share ground.
+- **AQY212EH:** top view, dot at upper left: `1 4` / `2 3`. GPIO → 220 Ω → pin 1, GPIO → 10 kΩ → GND, pin 2 → GND.
+- **Wall panel:** pins 3 and 4 across each button's two distinct contacts. Keep the three pairs separate, with no connection to controller ground.
 
 ## Install
 
-### Before you start
+**Fresh install only.** The merged USB image overwrites saved settings. For an existing controller, see [Home Assistant](#home-assistant) or [Updates](#updates).
 
-- Disconnect the mains, backup battery, and any external 5 V supply, as described under [Safety](#safety).
-- You need Python 3.12 and the [release files](https://github.com/mattv8/garage-door-opener/releases): `garage-controller-<version>-usb.bin`, `firmware.bin`, `firmware.bin.manifest.json`, and `SHA256SUMS`, all from the same release.
-
-### 1. Verify the release files
-
-Put all four files in one folder, then check them:
-
-```sh
-shasum -a 256 -c SHA256SUMS
-```
-
-Every line must report `OK`. Do not flash a file that fails.
-
-### 2. Create a Python environment
+Use USB power only, with the buck and wall panel disconnected. Extract the [v1.1.0 source archive](https://github.com/mattv8/garage-door-opener/releases/tag/v1.1.0) and put all four release assets beside `tools/`. From that directory on macOS or Linux:
 
 ```sh
 python3.12 -m venv .venv
 . .venv/bin/activate
 pip install esptool==4.9.0 pyserial==3.5 "cryptography>=43"
+
+PORT=/dev/cu.usbserial-XXXX  # Replace with your port
+shasum -a 256 -c SHA256SUMS &&
+  python -m esptool --chip esp32 --port "$PORT" write_flash 0x0 garage-controller-1.1.0-usb.bin &&
+  python tools/provision.py --port "$PORT" --init-ota &&
+  python tools/provision.py --port "$PORT" --status
 ```
 
-### 3. Flash the USB image
+Enter 2.4 GHz Wi-Fi credentials when prompted. Expect `connected: true`, `ota_healthy: true` and `mqtt: false`. Use `--init-ota` only once. Back up the certificate and token in `~/.config/garage-door-opener/` securely.
 
-Connect the TinyPICO to your computer over USB. Find its serial port, for example `/dev/cu.usbserial-XXXX` on macOS. Then write the merged image at offset 0:
+## Home Assistant
+
+Use **one TinyPICO per broker** (fixed client ID and topics). Home Assistant and the board use separate accounts on that broker.
+
+### 1. Prepare the broker
+
+Existing broker? Check its TLS listener and [access rules](CONTRIBUTING.md#mqtt-broker-rules), then [verify permissions](#verify-broker-permissions-after-restart). **Reject retained commands at the broker** but allow retained discovery and availability. MQTT 3.1.1 strips the retain flag on live delivery, so topic-only ACLs aren't enough.
+
+Use a LAN hostname matching the broker certificate's DNS SAN. The tested fixed IP appeared in **both IP and DNS SANs**. IP-only SANs are unverified. Keep the issuing CA's public PEM file for provisioning.
+
+<details>
+<summary>New broker: EMQX on Home Assistant OS (settings and ACL)</summary>
+
+1. Install the [EMQX app](https://github.com/hassio-addons/app-emqx/blob/main/emqx/DOCS.md) under **Settings → Apps**. Restrict host access to your setup computer. Apply the YAML below **before starting**, then start EMQX and change the admin password.
+2. **Access Control → Authentication:** built-in database, username/password. Create `garage_ha` and `garage_board` with distinct passwords and no superuser rights.
+3. **Authorization:** replace the dedicated broker's default file rules with the ACL below. Keep the retained-command denial first.
+4. Add a separate SSL listener named `garage` on the host's stable LAN address, port `8883`, with TLS 1.2, server certificate and private key. Enable **Start on boot**, restart and verify settings.
+
+**App configuration YAML** (loopback TCP only until you add `garage`). Keep secrets out of `env_vars`; the app logs them.
+
+```yaml
+env_vars:
+  - name: EMQX_LISTENERS__TCP__DEFAULT__BIND
+    value: '"127.0.0.1:1883"'
+  - name: EMQX_LISTENERS__SSL__DEFAULT__ENABLE
+    value: "false"
+  - name: EMQX_LISTENERS__WS__DEFAULT__ENABLE
+    value: "false"
+  - name: EMQX_LISTENERS__WSS__DEFAULT__ENABLE
+    value: "false"
+  - name: EMQX_AUTHORIZATION__NO_MATCH
+    value: deny
+  - name: EMQX_AUTHORIZATION__CACHE__ENABLE
+    value: "false"
+```
+
+**EMQX file ACL**
+
+```erlang
+{deny, all, {publish, [{retain, true}]}, ["garage/controller/command/#"]}.
+{allow, {username, "garage_board"}, subscribe, [{eq, "garage/controller/command/+"}, "homeassistant/status"]}.
+{allow, {username, "garage_board"}, publish, [
+  "garage/controller/availability", "garage/controller/diagnostics/+",
+  "garage/controller/event/press", "garage/controller/update/+/state",
+  "homeassistant/button/garage_controller_door/config",
+  "homeassistant/button/garage_controller_light/config",
+  "homeassistant/button/garage_controller_lock/config",
+  "homeassistant/sensor/garage_controller_rssi/config",
+  "homeassistant/sensor/garage_controller_ip/config",
+  "homeassistant/sensor/garage_controller_uptime/config",
+  "homeassistant/sensor/garage_controller_firmware/config",
+  "homeassistant/sensor/garage_controller_reset_reason/config",
+  "homeassistant/update/garage_controller_firmware/config"]}.
+{allow, {username, "garage_ha"}, subscribe, ["homeassistant/#", "garage/controller/diagnostics/+",
+  "garage/controller/availability", "garage/controller/update/+/state", "garage/controller/event/press"]}.
+{allow, {username, "garage_ha"}, publish, ["homeassistant/status"]}.
+{allow, {username, "garage_ha"}, {publish, [{retain, false}]}, ["garage/controller/command/door",
+  "garage/controller/command/light", "garage/controller/command/lock", "garage/controller/command/update"]}.
+{deny, all}.
+```
+
+</details>
+
+#### Verify broker permissions after restart
+
+With the board offline and unwired, use an MQTT 5 client over TLS. Publish `INERT_POLICY_CHECK` at QoS 1 to `garage/controller/command/` plus each suffix: `door`, `light`, `lock`, `update`. For each topic, check PUBACK with both accounts and Retain off and on:
+
+| Account | Retain off | Retain on |
+| --- | --- | --- |
+| `garage_ha` | Success (0) or No matching subscribers (16) | Not authorized (135) |
+| `garage_board` | Not authorized (135) | Not authorized (135) |
+
+If any result differs, fix the ACL, clear retained commands and retest before connecting the board.
+
+### 2. Connect Home Assistant
+
+**Settings → Devices & services → Add integration → [MQTT](https://www.home-assistant.io/integrations/mqtt/) → Existing broker**. For EMQX on the same HAOS host use `127.0.0.1:1883`, account `garage_ha`, discovery prefix `homeassistant`.
+
+### 3. Connect the TinyPICO
+
+Over USB, use the broker's LAN hostname, not `127.0.0.1` or the Home Assistant URL:
 
 ```sh
-python -m esptool --chip esp32 --port <serial-port> write_flash 0x0 garage-controller-<version>-usb.bin
+BROKER=mqtt.example.org
+CA=broker-ca.pem
+python tools/provision.py --port "$PORT" --mqtt "$BROKER" --ca "$CA"
+python tools/provision.py --port "$PORT" --status
 ```
 
-Use this only for a fresh install. The merged image overwrites saved Wi-Fi and update settings. Provision the device again afterward.
+Re-enter Wi-Fi credentials, then the `garage_board` login. Omit `--init-ota` to preserve update credentials. `MQTT_PORT` defaults to `8883`. MQTT requires clock sync; on an isolated LAN add `--ntp <local-server>`.
 
-### 4. Provision over USB
+Provisioning confirms Wi-Fi only. After startup, `--status` should show `connected`, `mqtt`, `ota_healthy` and `relay_ready` all `true`. Look for nine entities under **MQTT → Garage controller**.
 
-Get the `tools/` folder from the repository at the same release tag. From the folder that contains `tools/`, run:
+### Garage dashboard
 
-```sh
-python tools/provision.py --port <serial-port> --init-ota
-```
+Create **Garage** under **Settings → Dashboards**. Substitute your discovered entity IDs below.
 
-`--init-ota` creates the device's update certificate and token. Use it on the first provisioning only. The command asks for your Wi-Fi SSID and password, or reads `WIFI_SSID` and `WIFI_PASSWORD` if they are set. It exits with an error if Wi-Fi does not connect within a minute. It never prints the SSID or password.
+1. **Markdown** card for MQTT availability. Power loss can take several minutes to register.
 
-Check the device at any time:
+   ```jinja
+   {% if has_value('sensor.garage_controller_garage_firmware') %}
+   🟢 **Controller online**
+   {% else %}
+   🔴 **Controller offline** · Controls unavailable.
+   {% endif %}
+   ```
 
-```sh
-python tools/provision.py --port <serial-port> --status
-```
+2. **Door button** card:
 
-Optional settings:
+   ```yaml
+   type: button
+   name: Press door button
+   entity: button.garage_controller_garage_door
+   show_state: false
+   tap_action:
+     action: perform-action
+     perform_action: button.press
+     target:
+       entity_id: button.garage_controller_garage_door
+     confirmation:
+       text: The door may move or stop. Is the doorway clear and in sight?
+   hold_action:
+     action: none
+   double_tap_action:
+     action: none
+   ```
 
-- **MQTT** (Home Assistant): add `--mqtt <broker-host> --ca <ca.pem>`. The command asks for the MQTT user and password, or reads `MQTT_USER` and `MQTT_PASSWORD`. `MQTT_PORT` defaults to 8883.
-- **Local time server**: add `--ntp <server>`. Without internet access, set this to a time server on your network. The MQTT connection starts only after the clock is set, so offline installs need it.
+3. Duplicate for **Light** and **Remote lockout**, changing **both** `entity` and `target.entity_id`. Keep confirmation for lockout and check the panel LED. Hide all buttons when the firmware sensor is `unknown` or `unavailable`.
+4. Add a firmware update **Tile** and an **Entities** card for RSSI, uptime, firmware, IP and reset code.
 
-Adding or changing MQTT or NTP settings does not change the update certificate or token. Omit `--init-ota` for those changes.
+### Test before wiring
+
+Listen to `garage/controller/event/press`. Cancel a door press (no event), then press each button 5 s apart. Expect `door`, `light`, `lock`. These confirm firmware acceptance only. Verify each output with the opener disconnected.
+
+**Disconnect USB, mains, backup battery and external 5 V** before [wiring](#wiring). Leave USB disconnected on buck power. After reconnecting, test manual and dashboard buttons with the door in sight.
 
 ## Updates
 
-There are two ways to update the controller. Both use the same signed manifest and image checks, described below.
+Both methods require a newer version and verify the signed manifest and image SHA-256 before rebooting.
 
 ### Local upload
 
-This method always works, with or without internet access. Download `firmware.bin` and `firmware.bin.manifest.json` from the [release](https://github.com/mattv8/garage-door-opener/releases), and check them against `SHA256SUMS`. Then, with the device on your network, run from the folder that contains `tools/`:
+Verify `firmware.bin` and `firmware.bin.manifest.json` against the [release](https://github.com/mattv8/garage-door-opener/releases) `SHA256SUMS`. Keep both files together. The board needs no internet access.
 
 ```sh
 python tools/upload_ota.py firmware.bin --host garage-controller.local
 ```
 
-The uploader uses `firmware.bin.manifest.json` automatically when it is next to the image. It reads the update certificate and token that provisioning saved in `~/.config/garage-door-opener/`.
-
-The device accepts only images whose signed manifest matches the project's release key. It checks the image's SHA-256 against the signed manifest after writing the image to the inactive partition and before it selects that partition for boot. It then restarts. Unsigned or mismatched images are refused.
-
-An accepted upload still needs to pass startup checks. If the new image resets before confirmation or fails its checks for two minutes, the bootloader restores the previous image. Check `--status` for the installed version and `ota_pending`.
+**On 1.0.0?** Upload 1.1.0 this way to enable Home Assistant updates.
 
 ### Home Assistant update (1.1.0 and later)
 
-Firmware 1.1.0 adds a Home Assistant update entity to the controller's device. It shows the installed version and the latest release, with a link to its release notes.
+With internet access, the board checks GitHub about every six hours. Downloads start only when you press **Install**. Busy requests aren't queued.
 
-- The controller checks GitHub for a new release after Wi-Fi connects and the clock is set, then about every six hours. A failed check is retried later.
-- The controller never installs on its own. Press **Install** on the update entity to start an install.
-- An install downloads the release for the version shown, from GitHub over HTTPS. It verifies that download against the signed manifest, installs it, and restarts. The install is refused while a button press or pulse is in progress, or while another update is running. Requests are not queued, so press **Install** again if it is refused.
+### Rollback
 
-The GitHub check needs internet access. Without it, the controller keeps working, and you can update it with the local upload.
-
-### Bootstrapping from 1.0.0
-
-Firmware 1.0.0 has no GitHub check and no Home Assistant update entity. Upgrade a 1.0.0 controller once with the local upload above, using the `firmware.bin` and manifest from the 1.1.0 release. Then the Home Assistant update entity is available. Updates still must have a higher version than the installed one.
-
-## Home Assistant
-
-Connect Home Assistant's MQTT integration to the same broker. The controller publishes discovery messages, so the buttons and diagnostics appear without manual configuration.
-
-- Buttons: door, light, and lock, each sending a press.
-- Diagnostics: signal strength, uptime, firmware version, IP address, and reset reason.
-- Availability: the controller reports online or offline.
-- Update (1.1.0 and later): the installed and latest version. Installing happens only when you press **Install**. See [Updates](#home-assistant-update-110-and-later).
-
-Use one controller per MQTT broker. Topic names and the client ID are fixed, so a second controller would conflict with the first.
-
-**Before you connect the opener to MQTT, configure your broker to refuse retained messages on `garage/controller/command/#`.** A retained command message can be delivered to the controller later, and a live retained publication arrives without the retain flag, so the controller cannot tell it apart from an ordinary press. A normal topic access rule does not prevent retained writes. Your broker must reject them. Details and the rest of the broker rules are in [CONTRIBUTING.md](CONTRIBUTING.md#mqtt-broker-rules).
+If a new image resets before confirmation or fails its startup checks for two minutes, the bootloader restores the previous image. Check `--status` for `version` and `ota_pending`.
 
 ## Verified so far
 
-Reported by the maintainer from bench testing. These are not claims about every installation:
-
-- A real TinyPICO (ESP32-PICO-D4, rev 1, 4 MB) was flashed over USB.
-- Wi-Fi provisioning and a signed OTA update to 1.0.0 were verified. The board confirmed the image and reconnected after a hardware reset.
-- The controller rejected an unauthenticated request and a tampered manifest. An interrupted upload left the running image bootable.
-- Resetting a signed test image before confirmation restored the previous version and Wi-Fi connectivity.
-
-Still pending:
-
-- Physical relay operation on the opener's wall-panel pads.
-- Home Assistant discovery and button control.
-- The Home Assistant update entity and installs from GitHub releases (1.1.0).
+- **TinyPICO rev 1, 4 MB:** USB flash, Wi-Fi reconnect, signed local OTA through 1.1.0, auth and tamper rejection, interrupted upload recovery and rollback.
+- **HAOS + EMQX:** nine entities, retained-command rejection, three button acknowledgments and door cancellation.
+- **Untested:** physical wall-panel operation and installs initiated from Home Assistant.
 
 ## Troubleshooting
 
 | Symptom | Check |
 | --- | --- |
-| Serial port not found | Use a data-capable USB cable and run `python -m serial.tools.list_ports`. |
+| Serial port not found | Use a data-capable USB cable. Run `python -m serial.tools.list_ports`. |
 | `shasum -c` fails | Download the file again from the same release. Do not flash it. |
-| Provisioning says Wi-Fi did not connect | Confirm the SSID and password, and that the network is 2.4 GHz. Run `--status` for the device's state. |
-| `garage-controller.local` does not resolve | Find the controller's IPv4 address with `--status`, then run `python tools/upload_ota.py firmware.bin --address <ipv4>`. The connection still verifies the certificate against `garage-controller.local`, so the uploader does not skip the name check. |
-| Update entity install refused | A button press or pulse is in progress, or another update is running. Wait, then press **Install** again. |
-| Update rejected with 401 | The token file does not match the device. Re-check `~/.config/garage-door-opener/token`. |
-| Update rejected with 400 `Invalid manifest` | Use the manifest from the same release as the image. Unsigned images are refused by design. |
-| Update rejected with 409 | Wait for the active pulse, maintenance operation or startup verification to finish, then retry. |
-| Button press refused | A pulse or cooldown is in progress, or the six-per-minute limit was reached. Wait a few seconds. |
-| No Home Assistant buttons | Check the broker address, the CA file, and the MQTT user. See [CONTRIBUTING.md](CONTRIBUTING.md) for the topics. |
+| Wi-Fi did not connect | Check the SSID, password and 2.4 GHz band. Run `--status`. |
+| First OTA setup timed out | Keep `cert.pending` and `token.pending` beside the current pair in `~/.config/garage-door-opener/`. Check which certificate the board serves before retrying `--init-ota`. |
+| `garage-controller.local` does not resolve | Find the IPv4 address with `--status`, then run `python tools/upload_ota.py firmware.bin --address <ipv4>`. The certificate is still checked against `garage-controller.local`. |
+| Update install refused | A press or pulse is in progress, or another update is running. Wait, then press **Install** again. |
+| Update rejected with 401 | The token does not match the device. Check `~/.config/garage-door-opener/token`. |
+| Update rejected with 400 `Invalid manifest` | Use the manifest from the same release as the image. |
+| Update rejected with 409 | Wait for the pulse, maintenance or startup verification to finish, then retry. |
+| Button press refused | A pulse or cooldown is active, or the six-per-minute limit was reached. Wait a few seconds. |
+| Wi-Fi connected, `mqtt` is false | Check clock sync, broker address, TLS port, certificate name, CA file and board login. |
+| `mqtt` is true, no buttons | Confirm Home Assistant uses the same broker, discovery is enabled and the broker allows the [discovery topics](CONTRIBUTING.md#mqtt-broker-rules). |
 
 ## Limitations
 
-- 2.4 GHz Wi-Fi only.
-- No web interface. Configuration uses the USB tool.
-- Pulse lengths are fixed in firmware.
-- One controller per MQTT broker.
-- Updates from GitHub need internet access and are never automatic. Local uploads work without internet access.
-- **Certificate expiry may not be enforced on the controller.** The controller's MQTT TLS connection checks the broker certificate against your CA and the broker hostname. The pinned ESP32 Arduino build may not reject an expired broker certificate. Renew broker certificates on schedule regardless. The uploader checks the controller's certificate, including its expiry.
-- Retained command messages can only be kept out by the broker. See [Home Assistant](#home-assistant).
-- The opener's own safety features and wall control still apply. This controller does not sense the door.
+- **Certificate expiry may not be enforced on the controller.** The pinned ESP32 Arduino build may accept an expired broker certificate, so renew broker certificates on schedule. The uploader checks the controller's certificate, including its expiry.
 
 ## Contributing and security
 
