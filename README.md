@@ -14,8 +14,9 @@
     <a href="#bill-of-materials">Parts</a> ·
     <a href="docs/schematic.svg">Schematic</a> ·
     <a href="#install">Install</a> ·
-    <a href="#updates">Updates</a> ·
     <a href="#home-assistant">Home Assistant</a> ·
+    <a href="#garage-dashboard">Dashboard</a> ·
+    <a href="#updates">Updates</a> ·
     <a href="#troubleshooting">Troubleshooting</a> ·
     <a href="CONTRIBUTING.md">Contributing</a>
   </p>
@@ -75,12 +76,13 @@ Connect buck OUT+ to `5V` and OUT− to `GND`. The LM2596 shares input and outpu
 
 ### Before you start
 
-- Disconnect the mains, backup battery, and any external 5 V supply, as described under [Safety](#safety).
-- You need Python 3.12 and the [release files](https://github.com/mattv8/garage-door-opener/releases): `garage-controller-<version>-usb.bin`, `firmware.bin`, `firmware.bin.manifest.json`, and `SHA256SUMS`, all from the same release.
+**Start on the bench.** Leave the wall-panel contacts and buck converter disconnected. Use USB power only. If the board already runs this firmware, skip flashing and go to [Home Assistant](#home-assistant) or [Updates](#updates).
+
+You need Python 3.12, a USB data cable and a 2.4 GHz Wi-Fi network. The commands below use a macOS or Linux shell and [release 1.1.0](https://github.com/mattv8/garage-door-opener/releases/tag/v1.1.0) as an example.
 
 ### 1. Verify the release files
 
-Put all four files in one folder, then check them:
+Extract **Source code (zip)** from the release. Put `garage-controller-1.1.0-usb.bin`, `firmware.bin`, `firmware.bin.manifest.json` and `SHA256SUMS` from that same release beside the extracted `tools/` directory. Run all commands from that directory's parent:
 
 ```sh
 shasum -a 256 -c SHA256SUMS
@@ -94,40 +96,157 @@ Every line must report `OK`. Do not flash a file that fails.
 python3.12 -m venv .venv
 . .venv/bin/activate
 pip install esptool==4.9.0 pyserial==3.5 "cryptography>=43"
+python -m serial.tools.list_ports
 ```
 
 ### 3. Flash the USB image
 
-Connect the TinyPICO to your computer over USB. Find its serial port, for example `/dev/cu.usbserial-XXXX` on macOS. Then write the merged image at offset 0:
+Connect the TinyPICO and run `python -m serial.tools.list_ports` again. Set `PORT` to the new port in the list. Close any serial monitor first.
+
+**Fresh installs only:** writing the merged USB image at offset 0 overwrites saved Wi-Fi, MQTT and update settings. For a different release, substitute its USB filename.
 
 ```sh
-python -m esptool --chip esp32 --port <serial-port> write_flash 0x0 garage-controller-<version>-usb.bin
+PORT=/dev/cu.usbserial-XXXX  # Replace with your port
+python -m esptool --chip esp32 --port "$PORT" write_flash 0x0 garage-controller-1.1.0-usb.bin
 ```
 
-Use this only for a fresh install. The merged image overwrites saved Wi-Fi and update settings. Provision the device again afterward.
-
-### 4. Provision over USB
-
-Get the `tools/` folder from the repository at the same release tag. From the folder that contains `tools/`, run:
+### 4. Connect Wi-Fi and enable local updates
 
 ```sh
-python tools/provision.py --port <serial-port> --init-ota
+python tools/provision.py --port "$PORT" --init-ota
+python tools/provision.py --port "$PORT" --status
 ```
 
 `--init-ota` creates the device's update certificate and token. Use it on the first provisioning only. The command asks for your Wi-Fi SSID and password, or reads `WIFI_SSID` and `WIFI_PASSWORD` if they are set. It exits with an error if Wi-Fi does not connect within a minute. It never prints the SSID or password.
 
-Check the device at any time:
+Look for `connected: true`, an IP address, the expected `version` and `ota_healthy: true`. At this stage `mqtt: false` is normal. Keep the update certificate and token in `~/.config/garage-door-opener/` private and backed up.
 
-```sh
-python tools/provision.py --port <serial-port> --status
+## Home Assistant
+
+Home Assistant and the TinyPICO need accounts on the **same MQTT broker**. The controller connects directly to the broker, not to the Home Assistant web URL. Use one controller per broker because the MQTT topics and client ID are fixed.
+
+### 1. Prepare the broker
+
+If you have a broker, check its TLS listener and [access rules](CONTRIBUTING.md#mqtt-broker-rules) before continuing. If you use Home Assistant OS without a broker, the following setup worked with the [EMQX community app](https://github.com/hassio-addons/app-emqx/blob/main/emqx/DOCS.md).
+
+1. Give the Home Assistant host a stable LAN address. In **Settings → Apps**, install **EMQX**. Before starting it, restrict access to the host to your setup computer and add the [listener settings below](#emqx-startup-settings). Start the app, open its web UI and change the default administrator password.
+2. Under **Access Control → Authentication**, enable password authentication with the built-in database and username as the user ID. Create two non-superuser accounts with different passwords: `garage_ha` for Home Assistant and `garage_board` for the controller.
+3. Under **Authorization**, set unmatched requests to **Deny** and disable the authorization cache. Apply the file rules below on a dedicated broker. On a shared broker, adapt the rules without replacing other clients' permissions.
+4. For the board, create a **new** SSL listener named `garage` on the LAN address, port `8883`, with TLS 1.2 support. Install the broker's server certificate and private key. The certificate must match the hostname or IP the board uses. Keep a copy of the issuing CA's **public PEM certificate** on your provisioning computer. Enable **Start on boot** and verify the settings survive an app restart.
+
+**Block retained commands before connecting the board.** A retained publication can reach a live MQTT 3.1.1 subscriber without the retain flag. A topic-only rule cannot distinguish it from a normal press. Keep retained messages enabled for discovery and availability.
+
+#### EMQX startup settings
+
+In the EMQX app's **Configuration** tab, use the YAML editor for this dedicated broker. These settings keep plain MQTT on the HAOS host and disable the default external listeners. The new `garage` listener is separate. Keep passwords and private keys out of `env_vars`: the app logs these values.
+
+```yaml
+env_vars:
+  - name: EMQX_LISTENERS__TCP__DEFAULT__BIND
+    value: '"127.0.0.1:1883"'
+  - name: EMQX_LISTENERS__SSL__DEFAULT__ENABLE
+    value: "false"
+  - name: EMQX_LISTENERS__WS__DEFAULT__ENABLE
+    value: "false"
+  - name: EMQX_LISTENERS__WSS__DEFAULT__ENABLE
+    value: "false"
+  - name: EMQX_AUTHORIZATION__NO_MATCH
+    value: deny
+  - name: EMQX_AUTHORIZATION__CACHE__ENABLE
+    value: "false"
 ```
 
-Optional settings:
+<details>
+<summary>EMQX file authorization rules for a dedicated garage broker</summary>
 
-- **MQTT** (Home Assistant): add `--mqtt <broker-host> --ca <ca.pem>`. The command asks for the MQTT user and password, or reads `MQTT_USER` and `MQTT_PASSWORD`. `MQTT_PORT` defaults to 8883.
-- **Local time server**: add `--ntp <server>`. Without internet access, set this to a time server on your network. The MQTT connection starts only after the clock is set, so offline installs need it.
+Use the account names above or change them throughout. Replace the default allow rules. Order matters: the retained-command denial comes first.
 
-Adding or changing MQTT or NTP settings does not change the update certificate or token. Omit `--init-ota` for those changes.
+```erlang
+{deny, all, {publish, [{retain, true}]}, ["garage/controller/command/#"]}.
+{allow, {username, "garage_board"}, subscribe, [{eq, "garage/controller/command/+"}, "homeassistant/status"]}.
+{allow, {username, "garage_board"}, publish, [
+  "garage/controller/availability", "garage/controller/diagnostics/+",
+  "garage/controller/event/press", "garage/controller/update/+/state",
+  "homeassistant/button/garage_controller_door/config",
+  "homeassistant/button/garage_controller_light/config",
+  "homeassistant/button/garage_controller_lock/config",
+  "homeassistant/sensor/garage_controller_rssi/config",
+  "homeassistant/sensor/garage_controller_ip/config",
+  "homeassistant/sensor/garage_controller_uptime/config",
+  "homeassistant/sensor/garage_controller_firmware/config",
+  "homeassistant/sensor/garage_controller_reset_reason/config",
+  "homeassistant/update/garage_controller_firmware/config"]}.
+{allow, {username, "garage_ha"}, subscribe, ["homeassistant/#", "garage/controller/diagnostics/+",
+  "garage/controller/availability", "garage/controller/update/+/state", "garage/controller/event/press"]}.
+{allow, {username, "garage_ha"}, publish, ["homeassistant/status"]}.
+{allow, {username, "garage_ha"}, {publish, [{retain, false}]}, ["garage/controller/command/door",
+  "garage/controller/command/light", "garage/controller/command/lock", "garage/controller/command/update"]}.
+{deny, all}.
+```
+
+</details>
+
+### 2. Connect Home Assistant
+
+In **Settings → Devices & services → Add integration**, choose [MQTT](https://www.home-assistant.io/integrations/mqtt/) and connect to an existing broker. For the HAOS setup above, enter `127.0.0.1`, port `1883` and the `garage_ha` credentials. Leave discovery enabled with the default `homeassistant` prefix. If MQTT is already configured, use its broker rather than adding another.
+
+### 3. Connect the TinyPICO
+
+With the board still on USB, set `PORT` as in the install steps. Replace the two example values below with the broker address reachable from Wi-Fi and the path to the CA certificate. **Do not use `127.0.0.1` on the board.** Use a bare hostname or IP, without a URL scheme or port.
+
+```sh
+BROKER=mqtt.example.org
+CA=broker-ca.pem
+python tools/provision.py --port "$PORT" --mqtt "$BROKER" --ca "$CA"
+python tools/provision.py --port "$PORT" --status
+```
+
+Re-enter the Wi-Fi credentials when prompted, then use the `garage_board` account. The tool also accepts `MQTT_USER` and `MQTT_PASSWORD` from the environment. Omit `--init-ota` to preserve the update credentials. For a different TLS port, set `MQTT_PORT` (default `8883`). On an isolated LAN, add `--ntp` followed by your local time server to the provisioning command. MQTT waits for the clock to synchronize.
+
+The provisioning message confirms **Wi-Fi only**. Run `--status` again after startup and check that `connected`, `mqtt`, `ota_healthy` and `relay_ready` are all `true`. In **Settings → Devices & services → MQTT**, open **Garage controller**. Firmware 1.1.0 exposes nine entities: three buttons, five diagnostic sensors and a firmware update.
+
+### Garage dashboard
+
+In **Settings → Dashboards**, create a dashboard named **Garage** and show it in the sidebar. MQTT creates the entities; you choose the cards. Use your actual entity IDs from the device page in place of the examples.
+
+1. Add a **Markdown** card for availability. The firmware sensor becomes unavailable when the broker reports the controller offline. This can take several minutes after power loss. The indicator reports connectivity, not door position.
+
+   ```jinja
+   {% if has_value('sensor.garage_controller_garage_firmware') %}
+   🟢 **Controller online**
+   {% else %}
+   🔴 **Controller offline** · Controls unavailable.
+   {% endif %}
+   ```
+
+2. Add a **Button** card for the door. In the card's code editor, use:
+
+   ```yaml
+   type: button
+   name: Press door button
+   entity: button.garage_controller_garage_door
+   show_state: false
+   tap_action:
+     action: perform-action
+     perform_action: button.press
+     target:
+       entity_id: button.garage_controller_garage_door
+     confirmation:
+       text: The door may move or stop. Is the doorway clear and in sight?
+   hold_action:
+     action: none
+   double_tap_action:
+     action: none
+   ```
+
+3. Duplicate the card for **Toggle light** and **Remote lockout**. Change **both** `entity` and `target.entity_id` on each copy before testing. Keep a confirmation for remote lockout and check the wall panel LED for the result. In each card's **Visibility** settings, hide it when the firmware sensor is `unknown` or `unavailable`.
+4. Add a **Tile** for the firmware update entity and an **Entities** card for Wi-Fi signal, uptime, firmware, IP address and last reset code.
+
+### Test before wiring
+
+Leave the opener disconnected. In the MQTT integration, listen to `garage/controller/event/press`. Cancel a door confirmation and check that no event arrives. Then press each button once, waiting at least five seconds between presses. Expect `door`, `light` and `lock` respectively. These events confirm the firmware accepted each command, not that the physical contacts closed.
+
+Verify each isolated output before following [Wiring](#wiring). Disconnect USB before applying the opener's regulated 5 V supply. Restore power and confirm the controller reconnects before testing the manual and dashboard buttons with the door in sight.
 
 ## Updates
 
@@ -161,19 +280,6 @@ The GitHub check needs internet access. Without it, the controller keeps working
 
 Firmware 1.0.0 has no GitHub check and no Home Assistant update entity. Upgrade a 1.0.0 controller once with the local upload above, using the `firmware.bin` and manifest from the 1.1.0 release. Then the Home Assistant update entity is available. Updates still must have a higher version than the installed one.
 
-## Home Assistant
-
-Connect Home Assistant's MQTT integration to the same broker. The controller publishes discovery messages, so the buttons and diagnostics appear without manual configuration.
-
-- Buttons: door, light, and lock, each sending a press.
-- Diagnostics: signal strength, uptime, firmware version, IP address, and reset reason.
-- Availability: the controller reports online or offline.
-- Update (1.1.0 and later): the installed and latest version. Installing happens only when you press **Install**. See [Updates](#home-assistant-update-110-and-later).
-
-Use one controller per MQTT broker. Topic names and the client ID are fixed, so a second controller would conflict with the first.
-
-**Before you connect the opener to MQTT, configure your broker to refuse retained messages on `garage/controller/command/#`.** A retained command message can be delivered to the controller later, and a live retained publication arrives without the retain flag, so the controller cannot tell it apart from an ordinary press. A normal topic access rule does not prevent retained writes. Your broker must reject them. Details and the rest of the broker rules are in [CONTRIBUTING.md](CONTRIBUTING.md#mqtt-broker-rules).
-
 ## Verified so far
 
 Reported by the maintainer from bench testing. These are not claims about every installation:
@@ -182,12 +288,13 @@ Reported by the maintainer from bench testing. These are not claims about every 
 - Wi-Fi provisioning and a signed OTA update to 1.0.0 were verified. The board confirmed the image and reconnected after a hardware reset.
 - The controller rejected an unauthenticated request and a tampered manifest. An interrupted upload left the running image bootable.
 - Resetting a signed test image before confirmation restored the previous version and Wi-Fi connectivity.
+- The board accepted the CI-signed 1.1.0 release over local HTTPS and reconnected after a reset.
+- Home Assistant OS with EMQX discovered all nine entities. The broker rejected retained commands. The unwired board acknowledged all three dashboard buttons, and canceling the door confirmation sent no press.
 
 Still pending:
 
 - Physical relay operation on the opener's wall-panel pads.
-- Home Assistant discovery and button control.
-- The Home Assistant update entity and installs from GitHub releases (1.1.0).
+- Initiating a newer firmware install from Home Assistant and downloading it directly on the board.
 
 ## Troubleshooting
 
@@ -196,13 +303,15 @@ Still pending:
 | Serial port not found | Use a data-capable USB cable and run `python -m serial.tools.list_ports`. |
 | `shasum -c` fails | Download the file again from the same release. Do not flash it. |
 | Provisioning says Wi-Fi did not connect | Confirm the SSID and password, and that the network is 2.4 GHz. Run `--status` for the device's state. |
+| First OTA setup timed out | Keep any `cert.pending` and `token.pending` files alongside the current pair in `~/.config/garage-door-opener/`. Check which certificate the board serves before retrying `--init-ota`. |
 | `garage-controller.local` does not resolve | Find the controller's IPv4 address with `--status`, then run `python tools/upload_ota.py firmware.bin --address <ipv4>`. The connection still verifies the certificate against `garage-controller.local`, so the uploader does not skip the name check. |
 | Update entity install refused | A button press or pulse is in progress, or another update is running. Wait, then press **Install** again. |
 | Update rejected with 401 | The token file does not match the device. Re-check `~/.config/garage-door-opener/token`. |
 | Update rejected with 400 `Invalid manifest` | Use the manifest from the same release as the image. Unsigned images are refused by design. |
 | Update rejected with 409 | Wait for the active pulse, maintenance operation or startup verification to finish, then retry. |
 | Button press refused | A pulse or cooldown is in progress, or the six-per-minute limit was reached. Wait a few seconds. |
-| No Home Assistant buttons | Check the broker address, the CA file, and the MQTT user. See [CONTRIBUTING.md](CONTRIBUTING.md) for the topics. |
+| Wi-Fi connected but `mqtt` is false | Check clock synchronization, the board's broker address, TLS port, certificate name, CA file and board login. |
+| `mqtt` is true but no buttons appear | Confirm Home Assistant uses the same broker, discovery is enabled and the broker allows the [discovery topics](CONTRIBUTING.md#mqtt-broker-rules). |
 
 ## Limitations
 
