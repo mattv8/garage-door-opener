@@ -132,7 +132,7 @@ If you have a broker, check its TLS listener and [access rules](CONTRIBUTING.md#
 1. Give the Home Assistant host a stable LAN address. In **Settings → Apps**, install **EMQX**. Before starting it, restrict access to the host to your setup computer and add the [listener settings below](#emqx-startup-settings). Start the app, open its web UI and change the default administrator password.
 2. Under **Access Control → Authentication**, enable password authentication with the built-in database and username as the user ID. Create two non-superuser accounts with different passwords: `garage_ha` for Home Assistant and `garage_board` for the controller.
 3. Under **Authorization**, set unmatched requests to **Deny** and disable the authorization cache. Apply the file rules below on a dedicated broker. On a shared broker, adapt the rules without replacing other clients' permissions.
-4. For the board, create a **new** SSL listener named `garage` on the LAN address, port `8883`, with TLS 1.2 support. Install the broker's server certificate and private key. The certificate must match the hostname or IP the board uses. Keep a copy of the issuing CA's **public PEM certificate** on your provisioning computer. Enable **Start on boot** and verify the settings survive an app restart.
+4. For the board, create a **new** SSL listener named `garage` on the LAN address, port `8883`, with TLS 1.2 support. Install the broker's server certificate and private key. Prefer a hostname that resolves on your LAN and appears in the certificate's DNS subject alternative names (SANs). The bench setup used a fixed IP listed as **both an IP SAN and a DNS SAN**. An IP SAN alone hasn't been verified with this firmware. Keep the issuing CA's **public PEM certificate** on your provisioning computer. Enable **Start on boot** and verify the settings survive an app restart.
 
 **Block retained commands before connecting the board.** A retained publication can reach a live MQTT 3.1.1 subscriber without the retain flag. A topic-only rule cannot distinguish it from a normal press. Keep retained messages enabled for discovery and availability.
 
@@ -186,13 +186,24 @@ Use the account names above or change them throughout. Replace the default allow
 
 </details>
 
+#### Verify broker permissions after restart
+
+Keep the board disconnected from MQTT and the opener unwired. Use an MQTT 5 client that shows PUBACK reason codes. Connect over TLS with each account in turn. Publish only `INERT_POLICY_CHECK` at QoS 1 to each of `garage/controller/command/door`, `garage/controller/command/light`, `garage/controller/command/lock` and `garage/controller/command/update`. Repeat with **Retain** off and on.
+
+| Account | Retain off | Retain on |
+| --- | --- | --- |
+| `garage_ha` | Success (0) or No matching subscribers (16) | Not authorized (135) |
+| `garage_board` | Not authorized (135) | Not authorized (135) |
+
+Check the broker's response, not just the absence of a press. If a result differs, stop, correct the rules and remove any retained command messages in the broker UI before retesting. Connect the board only after all checks pass.
+
 ### 2. Connect Home Assistant
 
 In **Settings → Devices & services → Add integration**, choose [MQTT](https://www.home-assistant.io/integrations/mqtt/) and connect to an existing broker. For the HAOS setup above, enter `127.0.0.1`, port `1883` and the `garage_ha` credentials. Leave discovery enabled with the default `homeassistant` prefix. If MQTT is already configured, use its broker rather than adding another.
 
 ### 3. Connect the TinyPICO
 
-With the board still on USB, set `PORT` as in the install steps. Replace the two example values below with the broker address reachable from Wi-Fi and the path to the CA certificate. **Do not use `127.0.0.1` on the board.** Use a bare hostname or IP, without a URL scheme or port.
+With the board still on USB, set `PORT` as in the install steps. Replace the example values with the broker name from [the TLS setup](#1-prepare-the-broker) and the path to the CA certificate. Omit the URL scheme and port. **Do not use `127.0.0.1` on the board.**
 
 ```sh
 BROKER=mqtt.example.org
@@ -246,7 +257,7 @@ In **Settings → Dashboards**, create a dashboard named **Garage** and show it 
 
 Leave the opener disconnected. In the MQTT integration, listen to `garage/controller/event/press`. Cancel a door confirmation and check that no event arrives. Then press each button once, waiting at least five seconds between presses. Expect `door`, `light` and `lock` respectively. These events confirm the firmware accepted each command, not that the physical contacts closed.
 
-Verify each isolated output before following [Wiring](#wiring). Disconnect USB before applying the opener's regulated 5 V supply. Restore power and confirm the controller reconnects before testing the manual and dashboard buttons with the door in sight.
+Verify each isolated output on the bench. Before touching the wall-panel wiring, **disconnect USB, opener mains, the backup battery and any external 5 V supply**. Follow [Safety](#safety) and [Wiring](#wiring). Leave USB disconnected when powering the board from the buck converter. Restore power and confirm the controller reconnects before testing the manual and dashboard buttons with the door in sight.
 
 ## Updates
 
