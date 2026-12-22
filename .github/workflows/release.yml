@@ -133,8 +133,17 @@ jobs:
           releases=$(gh api --paginate --slurp "repos/$REPO/releases?per_page=100")
           jq -e 'all(.[][]; .tag_name != env.TAG)' <<< "$releases" >/dev/null
           cd "$RUNNER_TEMP/firmware"
+          test -s SHA256SUMS
+          if LC_ALL=C grep -Evq '^[0-9a-f]{64}  [A-Za-z0-9][A-Za-z0-9._-]*$' SHA256SUMS; then
+            echo "SHA256SUMS has a malformed line" >&2
+            exit 1
+          fi
           sha256sum --check SHA256SUMS
-          gh release create "$TAG" firmware.bin firmware.bin.manifest.json \
-            "garage-controller-${TAG#v}-usb.bin" SHA256SUMS \
+          listed=$(awk '{ print $2 }' SHA256SUMS | LC_ALL=C sort)
+          present=$(ls -A | LC_ALL=C sort)
+          test "$(printf '%s\n' "$listed" SHA256SUMS | LC_ALL=C sort)" = "$present"
+          files=()
+          while read -r _ name || [ -n "$name" ]; do files+=("$name"); done < SHA256SUMS
+          gh release create "$TAG" "${files[@]}" SHA256SUMS \
             --repo "$REPO" --verify-tag --generate-notes
           gh api "repos/$REPO/releases/tags/$TAG" | jq -e '.immutable == true' >/dev/null

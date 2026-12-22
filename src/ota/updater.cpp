@@ -1,6 +1,7 @@
 #include "ota/updater.h"
 #include "ota/image.h"
 #include "config/device_config.h"
+#include "firmware_target.h"
 #include "firmware_version.h"
 
 #include <Arduino.h>
@@ -12,6 +13,7 @@ namespace {
 httpd_handle_t server = nullptr;
 String certificate, privateKey, token;
 const volatile char imageMarker[] = "garage-door-opener:firmware-version:" FIRMWARE_VERSION;
+const volatile char targetMarker[] = "garage-door-opener:firmware-target:" FIRMWARE_TARGET;
 
 bool header(httpd_req_t* request, const char* name, char* value, size_t capacity) {
     const size_t length = httpd_req_get_hdr_value_len(request, name);
@@ -70,7 +72,7 @@ esp_err_t update(httpd_req_t* request) {
 
 namespace updater {
 void begin(const DeviceConfig& config) {
-    if (imageMarker[0] != 'g' || server || config.otaToken.length() != 64 ||
+    if (imageMarker[0] != 'g' || targetMarker[0] != 'g' || server || config.otaToken.length() != 64 ||
         !validTlsIdentity(config.tlsCert, config.tlsKey)) return;
     certificate = config.tlsCert;
     privateKey = config.tlsKey;

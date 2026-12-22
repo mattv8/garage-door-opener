@@ -1,6 +1,7 @@
 #include "ota/image.h"
 #include "ota/maintenance.h"
 #include "control/relay_controller.h"
+#include "firmware_target.h"
 #include "firmware_version.h"
 #include "ota_public_key.h"
 
@@ -11,6 +12,9 @@
 #include <mbedtls/sha256.h>
 #include <cstdio>
 #include <cstring>
+
+static_assert(ota_detail::validTarget(FIRMWARE_TARGET),
+              "FIRMWARE_TARGET must be 1 to 31 characters from a-z, 0-9, '-' and '_', starting and ending with a letter or digit");
 
 namespace {
 portMUX_TYPE updateMux = portMUX_INITIALIZER_UNLOCKED;
@@ -43,12 +47,9 @@ bool runningImageCanUpdate() {
 
 namespace image {
 bool valid(const Manifest& input) {
-    if (!wellFormed(input)) return false;
     char manifest[160] = {};
-    int length = snprintf(manifest, sizeof(manifest), "tinypico\n%s\n%u\n%s\n",
-                          input.version, static_cast<unsigned>(input.size), input.digest);
-    if (length <= 0 || static_cast<size_t>(length) >= sizeof(manifest) ||
-        input.size != static_cast<unsigned>(input.size)) return false;
+    const size_t length = signedText(FIRMWARE_TARGET, input, manifest, sizeof(manifest));
+    if (!length) return false;
     unsigned char signature[80] = {}, hash[32] = {};
     size_t signatureLength = 0;
     if (mbedtls_base64_decode(signature, sizeof(signature), &signatureLength,
