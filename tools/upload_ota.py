@@ -10,7 +10,7 @@ from pathlib import Path
 import ssl
 import socket
 
-from sign_firmware import CONFIG, manifest
+from sign_firmware import CONFIG, image_target, manifest
 
 
 class DeviceConnection(http.client.HTTPSConnection):
@@ -23,7 +23,7 @@ class DeviceConnection(http.client.HTTPSConnection):
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("image", nargs="?", type=Path, default=Path(".pio/build/tinypico/firmware.bin"))
+    parser.add_argument("image", type=Path)
     parser.add_argument("--manifest", type=Path)
     parser.add_argument("--host", default="garage-controller.local")
     parser.add_argument("--address", type=ipaddress.IPv4Address, help="IPv4 address; TLS still verifies --host")
@@ -32,8 +32,9 @@ def main() -> None:
     args = parser.parse_args()
     image = args.image.read_bytes()
     metadata = json.loads((args.manifest or Path(str(args.image) + ".manifest.json")).read_text())
-    digest = manifest(image, metadata["version"]).splitlines()[-1].decode("ascii")
-    if (metadata["target"] != "tinypico" or metadata["size"] != len(image)
+    target = image_target(image)
+    digest = manifest(image, metadata["version"], target).splitlines()[-1].decode("ascii")
+    if (metadata["target"] != target or metadata["size"] != len(image)
             or metadata["sha256"] != digest):
         parser.error("manifest does not match firmware")
     signature = metadata["signature"]

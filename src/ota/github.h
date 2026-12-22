@@ -1,7 +1,11 @@
 #pragma once
 
 #include "ota/image.h"
+#include "ota/target.h"
+#include "ota/version.h"
 #include <cstddef>
+#include <cstdint>
+#include <cstdio>
 #include <cstring>
 
 namespace github {
@@ -42,8 +46,26 @@ inline bool allowedUrl(const char* url) {
     return true;
 }
 
-inline bool validTargetAndSize(const char* target, size_t size) {
-    return target && std::strcmp(target, "tinypico") == 0 && size > 0 && size <= kMaxImageSize;
+inline bool validTargetAndSize(const char* target, const char* expected, size_t size) {
+    return target && ota_detail::validTarget(expected) && std::strcmp(target, expected) == 0 &&
+           size > 0 && size <= kMaxImageSize;
+}
+
+// Release assets are named by target: firmware-<target>.bin and its manifest.
+constexpr char kReleaseBase[] = "https://github.com/mattv8/garage-door-opener/releases/";
+
+inline bool manifestUrl(const char* target, char* out, size_t capacity) {
+    if (!out || !ota_detail::validTarget(target)) return false;
+    const int n = std::snprintf(out, capacity, "%slatest/download/firmware-%s.bin.manifest.json",
+                                kReleaseBase, target);
+    return n > 0 && static_cast<size_t>(n) < capacity;
+}
+
+inline bool imageUrl(const char* target, const char* version, char* out, size_t capacity) {
+    uint32_t parts[3];
+    if (!out || !ota_detail::validTarget(target) || !ota_detail::parseVersion(version, parts)) return false;
+    const int n = std::snprintf(out, capacity, "%sdownload/v%s/firmware-%s.bin", kReleaseBase, version, target);
+    return n > 0 && static_cast<size_t>(n) < capacity;
 }
 
 // Only pass manifests already authenticated by image::valid.

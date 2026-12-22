@@ -1,7 +1,9 @@
 #include "ota/releases.h"
 #include "ota/github.h"
 #include "ota/image.h"
+#include "ota/target.h"
 #include "control/relay_controller.h"
+#include "firmware_target.h"
 #include "firmware_version.h"
 
 #include <Arduino.h>
@@ -21,7 +23,6 @@
 extern "C" esp_err_t esp_crt_bundle_attach(void* conf);
 
 namespace {
-constexpr char kLatestUrl[] = "https://github.com/mattv8/garage-door-opener/releases/latest/download/firmware.bin.manifest.json";
 constexpr uint32_t kCheckMs = 6UL * 60 * 60 * 1000;
 constexpr uint32_t kRetryMs = 5UL * 60 * 1000;
 constexpr size_t kUrlSize = 2048;
@@ -125,14 +126,14 @@ bool parseManifest(const char* text, size_t length, image::Manifest& manifest) {
         cJSON_Delete(root);
         return false;
     }
-    char target[32]{};
+    char target[ota_detail::kMaxTargetLength + 1]{};
     const cJSON* size = uniqueField(root, "size");
     const bool validSize = cJSON_IsNumber(size) && std::isfinite(size->valuedouble) &&
         size->valuedouble > 0 && size->valuedouble <= github::kMaxImageSize &&
         std::floor(size->valuedouble) == size->valuedouble;
     if (validSize) manifest.size = static_cast<size_t>(size->valuedouble);
     const bool valid = validSize && copyField(root, "target", target, sizeof(target)) &&
-        github::validTargetAndSize(target, manifest.size) &&
+        github::validTargetAndSize(target, FIRMWARE_TARGET, manifest.size) &&
         copyField(root, "version", manifest.version, sizeof(manifest.version)) &&
         copyField(root, "sha256", manifest.digest, sizeof(manifest.digest)) &&
         copyField(root, "signature", manifest.signature, sizeof(manifest.signature)) &&
@@ -143,8 +144,15 @@ bool parseManifest(const char* text, size_t length, image::Manifest& manifest) {
 
 bool checkRelease() {
     const uint32_t started = millis();
+    // Static, not on the stack: this frame is live through the whole check on the 16 KB worker.
+    // The longest manifest URL is 128 characters.
+    static char url[160];
+    if (!github::manifestUrl(FIRMWARE_TARGET, url, sizeof(url))) {
+        logFailure(github::Diagnostic::ManifestDownload);
+        return false;
+    }
     int length = 0;
-    esp_http_client_handle_t client = openUrl(kLatestUrl, length);
+    esp_http_client_handle_t client = openUrl(url, length);
     if (!client) {
         logFailure(github::Diagnostic::ManifestDownload);
         return false;
@@ -181,10 +189,7 @@ int readImage(void* context, char* buffer, size_t length) {
 
 void installRelease(const image::Manifest& manifest) {
     char url[256];
-    const int n = std::snprintf(url, sizeof(url),
-        "https://github.com/mattv8/garage-door-opener/releases/download/v%s/firmware.bin",
-        manifest.version);
-    if (n <= 0 || static_cast<size_t>(n) >= sizeof(url)) {
+    if (!github::imageUrl(FIRMWARE_TARGET, manifest.version, url, sizeof(url))) {
         logFailure(github::Diagnostic::InstallerInvalid);
         return;
     }

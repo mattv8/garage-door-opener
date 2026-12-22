@@ -32,13 +32,13 @@ jobs:
       - name: Install host tooling
         run: bash tools/prepare_ci.sh
 
-      - name: Build firmware for TinyPICO
+      - name: Build firmware
         run: |
           # Only namespace setup runs as root. Missing packages must fail offline.
           sudo unshare --net -- sudo -u "$(id -un)" -H env PATH="$PATH" \
             PIP_NO_INDEX=1 PLATFORMIO_SETTING_ENABLE_TELEMETRY=no \
             PLATFORMIO_SETTING_CHECK_PLATFORMIO_INTERVAL=0 \
-            pio run -e tinypico
+            pio run
 
       - name: Run native host tests
         run: bash tools/test_host.sh
@@ -47,13 +47,23 @@ jobs:
         run: python -m unittest discover -s tests
 
       - name: Package tested firmware
-        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
         run: |
           set -euo pipefail
           version=$(sed -n 's/^#define FIRMWARE_VERSION "\([^"]*\)"$/\1/p' include/firmware_version.h)
           python tools/package_release.py build --tag "v$version" --output "$RUNNER_TEMP/firmware" \
             --esptool "$HOME/.platformio/packages/tool-esptoolpy/esptool.py" \
             --sdk "$HOME/.platformio/packages/framework-arduinoespressif32"
+
+      - name: Check packaged archive
+        run: |
+          set -euo pipefail
+          version=$(sed -n 's/^#define FIRMWARE_VERSION "\([^"]*\)"$/\1/p' include/firmware_version.h)
+          archive="$RUNNER_TEMP/firmware-check.zip"
+          (cd "$RUNNER_TEMP/firmware" && python -m zipfile -c "$archive" *)
+          digest=$(sha256sum "$archive" | cut -d ' ' -f 1)
+          python tools/package_release.py extract --tag "v$version" --output "$RUNNER_TEMP/firmware-check" \
+            --archive "$archive" --digest "sha256:$digest"
+          diff -r "$RUNNER_TEMP/firmware" "$RUNNER_TEMP/firmware-check"
 
       - name: Store tested firmware
         if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
