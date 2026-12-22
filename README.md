@@ -217,7 +217,7 @@ Both methods require a newer version and verify the signed manifest and image SH
 
 ### Local upload
 
-Verify `firmware.bin` and `firmware.bin.manifest.json` against the [release](https://github.com/mattv8/garage-door-opener/releases) `SHA256SUMS`. Keep both files together. The board needs no internet access.
+Verify `firmware.bin` and `firmware.bin.manifest.json` against the [release](https://github.com/mattv8/garage-door-opener/releases) `SHA256SUMS`. Keep both files together. Use the `tools/` from the same release's source archive as the image, not the one on `main`. The board needs no internet access.
 
 ```sh
 python tools/upload_ota.py firmware.bin --host garage-controller.local
